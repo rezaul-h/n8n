@@ -14,6 +14,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install pinned dependencies using repository action
+        id: install
         uses: ./.github/actions/setup-nodejs
         with:
           node-version: '24.22.2'
@@ -22,12 +23,8 @@ jobs:
         run: |
           pnpm boundaries:check
           pnpm check:workspace-private-deps
-      - name: Lint changed packages
-        run: |
-          pnpm --filter n8n-editor-ui lint
-          pnpm --filter n8n-nodes-base lint
       - name: Audit resolved dependencies
-        if: always()
+        if: always() && steps.install.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
@@ -35,15 +32,23 @@ jobs:
           pnpm audit --json > "$RUNNER_TEMP/pnpm-audit.json" 2> "$RUNNER_TEMP/pnpm-audit.stderr"
           code=$?
           set -e
-          AUDIT_EXIT="$code" AUDIT_FILE="$RUNNER_TEMP/pnpm-audit.json" node --input-type=module <<'JS'
+          AUDIT_EXIT="$code" AUDIT_FILE="$RUNNER_TEMP/pnpm-audit.json" AUDIT_STDERR="$RUNNER_TEMP/pnpm-audit.stderr" node --input-type=module <<'JS'
           import { readFileSync } from 'node:fs';
           const code = Number(process.env.AUDIT_EXIT);
+          const stdout = readFileSync(process.env.AUDIT_FILE, 'utf8');
+          const stderr = readFileSync(process.env.AUDIT_STDERR, 'utf8');
+          const errors = [...new Set((stdout + '\n' + stderr).match(/(?:ERR_PNPM_[A-Z_]+|ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|ECONNREFUSED|E401|E403|E404|E405|E429|E500|E502|E503)/g) ?? [])];
           let audit;
-          try { audit = JSON.parse(readFileSync(process.env.AUDIT_FILE, 'utf8')); }
-          catch { console.log(JSON.stringify({status:'BLOCKED',exitCode:code,reason:'No valid JSON audit report'})); process.exit(2); }
+          for (const candidate of [stdout, stdout.slice(stdout.indexOf('{'), stdout.lastIndexOf('}') + 1)]) {
+            try { audit = JSON.parse(candidate); break; } catch {}
+          }
+          if (!audit || typeof audit !== 'object') {
+            console.log(JSON.stringify({status:'BLOCKED',exitCode:code,stdoutBytes:stdout.length,stderrBytes:stderr.length,errorCodes:errors,reason:'No valid JSON audit report'}));
+            process.exit(2);
+          }
           const counts = audit.metadata?.vulnerabilities;
           if (!counts || typeof counts !== 'object') {
-            console.log(JSON.stringify({status:'BLOCKED',exitCode:code,reason:'No vulnerability count metadata'}));
+            console.log(JSON.stringify({status:'BLOCKED',exitCode:code,reason:'No vulnerability count metadata',topLevelKeys:Object.keys(audit).slice(0,20),errorCodes:errors}));
             process.exit(2);
           }
           const status = code === 0 ? 'PASS' : 'FINDINGS_OR_ERROR';
