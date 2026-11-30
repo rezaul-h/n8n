@@ -1,0 +1,55 @@
+name: Audit repository quality and dependencies
+on:
+  push:
+    branches: ['audit/repository-quality']
+permissions:
+  contents: read
+jobs:
+  repository-quality:
+    if: github.repository == 'rezaul-h/n8n'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install pinned dependencies using repository action
+        uses: ./.github/actions/setup-nodejs
+        with:
+          node-version: '24.22.2'
+          build-command: ''
+      - name: Repository dependency boundary checks
+        run: |
+          pnpm boundaries:check
+          pnpm check:workspace-private-deps
+      - name: Lint changed packages
+        run: |
+          pnpm --filter n8n-editor-ui lint
+          pnpm --filter n8n-nodes-base lint
+      - name: Audit resolved dependencies
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +e
+          pnpm audit --json > "$RUNNER_TEMP/pnpm-audit.json" 2> "$RUNNER_TEMP/pnpm-audit.stderr"
+          code=$?
+          set -e
+          AUDIT_EXIT="$code" AUDIT_FILE="$RUNNER_TEMP/pnpm-audit.json" node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          const code = Number(process.env.AUDIT_EXIT);
+          let audit;
+          try { audit = JSON.parse(readFileSync(process.env.AUDIT_FILE, 'utf8')); }
+          catch { console.log(JSON.stringify({status:'BLOCKED',exitCode:code,reason:'No valid JSON audit report'})); process.exit(2); }
+          const counts = audit.metadata?.vulnerabilities;
+          if (!counts || typeof counts !== 'object') {
+            console.log(JSON.stringify({status:'BLOCKED',exitCode:code,reason:'No vulnerability count metadata'}));
+            process.exit(2);
+          }
+          const status = code === 0 ? 'PASS' : 'FINDINGS_OR_ERROR';
+          console.log(JSON.stringify({status,exitCode:code,counts}));
+          process.exit(code);
+          JS
+      - name: Verify lockfile and source tree unchanged
+        if: always()
+        run: git diff --exit-code -- packages pnpm-lock.yaml
