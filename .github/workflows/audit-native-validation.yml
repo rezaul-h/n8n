@@ -1,0 +1,61 @@
+name: Audit candidate native regression
+on:
+  push:
+    branches: ['audit/native-validation']
+permissions:
+  contents: read
+jobs:
+  regression:
+    if: github.repository == 'rezaul-h/n8n'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BASELINE_SHA: a97dac0ff94309fc6c6ae4e45590cdabe50f8e40
+      CI: 'true'
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Setup and build using repository action
+        uses: ./.github/actions/setup-nodejs
+        with:
+          node-version: '24.22.2'
+          build-command: pnpm turbo run build --filter=n8n-editor-ui... --filter=n8n-nodes-base... --concurrency=2
+      - name: Verify editor regression against original and candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          path=packages/frontend/editor-ui/src/app/utils/pairedItemUtils.ts
+          trap 'git restore --source=HEAD -- "$path"' EXIT
+          git show "$BASELINE_SHA:$path" > "$path"
+          if pnpm --filter n8n-editor-ui test src/app/utils/pairedItemUtils.test.ts --maxWorkers=1 -t 'numeric paired item index of zero' > "$RUNNER_TEMP/editor-red.log" 2>&1; then
+            cat "$RUNNER_TEMP/editor-red.log"
+            echo "::error::Regression unexpectedly passed on baseline"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/editor-red.log"
+          grep -F 'AssertionError' "$RUNNER_TEMP/editor-red.log"
+          grep -F 'numeric paired item index of zero' "$RUNNER_TEMP/editor-red.log"
+          git restore --source=HEAD -- "$path"
+          pnpm --filter n8n-editor-ui test src/app/utils/pairedItemUtils.test.ts --maxWorkers=1
+      - name: Verify Compare Datasets regression against original and candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          path=packages/nodes-base/nodes/CompareDatasets/GenericFunctions.ts
+          trap 'git restore --source=HEAD -- "$path"' EXIT
+          git show "$BASELINE_SHA:$path" > "$path"
+          if pnpm --filter n8n-nodes-base test nodes/CompareDatasets/test/utils/utils.test.ts --maxWorkers=1 -t 'non-empty field added to input B' > "$RUNNER_TEMP/compare-red.log" 2>&1; then
+            cat "$RUNNER_TEMP/compare-red.log"
+            echo "::error::Regression unexpectedly passed on baseline"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/compare-red.log"
+          grep -F 'AssertionError' "$RUNNER_TEMP/compare-red.log"
+          grep -F 'non-empty field added to input B' "$RUNNER_TEMP/compare-red.log"
+          git restore --source=HEAD -- "$path"
+          pnpm --filter n8n-nodes-base test nodes/CompareDatasets/test --maxWorkers=1
+      - name: Verify clean source tree
+        run: git diff --exit-code -- packages
