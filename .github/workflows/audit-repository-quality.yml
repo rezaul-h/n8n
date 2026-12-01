@@ -53,6 +53,32 @@ jobs:
           }
           const status = code === 0 ? 'PASS' : 'FINDINGS_OR_ERROR';
           console.log(JSON.stringify({status,exitCode:code,counts}));
+          // Log advisory metadata only, not the raw report or environment.
+          if (audit.advisories && typeof audit.advisories === 'object') {
+            for (const [id, item] of Object.entries(audit.advisories)) {
+              console.log('ADVISORY ' + JSON.stringify({
+                id, ghsa: item.github_advisory_id, package: item.module_name,
+                severity: item.severity, affected: item.vulnerable_versions,
+                patched: item.patched_versions, url: item.url,
+                versions: [...new Set((item.findings ?? []).map(f => f.version))],
+                paths: [...new Set((item.findings ?? []).flatMap(f => f.paths ?? []))],
+              }));
+            }
+          } else if (audit.vulnerabilities && typeof audit.vulnerabilities === 'object') {
+            for (const [name, item] of Object.entries(audit.vulnerabilities)) {
+              console.log('ADVISORY ' + JSON.stringify({
+                package: name, severity: item.severity, affected: item.range,
+                direct: item.isDirect, nodes: item.nodes,
+                advisories: (item.via ?? []).map(v => typeof v === 'string' ? v : {
+                  id: v.source, package: v.name, severity: v.severity, affected: v.range, url: v.url,
+                }),
+                fixAvailable: item.fixAvailable,
+              }));
+            }
+          } else if (Object.values(counts).some(n => typeof n === 'number' && n > 0)) {
+            console.log('BLOCKED: vulnerability totals exist without advisory details');
+            process.exit(2);
+          }
           process.exit(code);
           JS
       - name: Verify lockfile and source tree unchanged
