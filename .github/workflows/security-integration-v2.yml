@@ -47,7 +47,7 @@ jobs:
           git diff --check
           test "$(git diff --name-only)" = pnpm-lock.yaml
       - name: Preserve validated lockfile
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: validated-lockfile
           path: pnpm-lock.yaml
@@ -64,7 +64,7 @@ jobs:
         with:
           build-command: ''
           install-command: ''
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: validated-lockfile
       - name: Production dependency audit
@@ -72,3 +72,28 @@ jobs:
       - name: Full dependency audit
         if: ${{ !cancelled() }}
         run: pnpm audit --audit-level high
+  record-lockfile:
+    needs: validate
+    if: github.repository == 'rezaul-h/n8n' && github.ref == 'refs/heads/audit/security-integration-v2'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: validated-lockfile
+          path: ${{ runner.temp }}/validated-lockfile
+      - name: Record validated dependency graph on integration branch only
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/validated-lockfile/pnpm-lock.yaml" pnpm-lock.yaml
+          git diff --check
+          test "$(git diff --name-only)" = pnpm-lock.yaml
+          git add -- pnpm-lock.yaml
+          git -c core.hooksPath=/dev/null -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "build(deps): record functionally validated security lockfile"
+          git push origin HEAD:refs/heads/audit/security-integration-v2
