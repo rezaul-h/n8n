@@ -1,0 +1,86 @@
+name: Major dependency security compatibility
+on:
+  push:
+    branches: [audit/security-major-candidates]
+permissions:
+  contents: read
+jobs:
+  candidate:
+    if: github.repository == 'rezaul-h/n8n'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        dependency: [html-minifier, puppeteer, zod]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-nodejs
+        with:
+          build-command: ''
+          install-command: ''
+      - name: Apply isolated compatibility candidate
+        env:
+          CANDIDATE: ${{ matrix.dependency }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          p = Path('pnpm-workspace.yaml')
+          s = p.read_text()
+          def replace(old, new, count=1):
+              global s
+              assert s.count(old) == count, old
+              s = s.replace(old, new)
+          candidate = os.environ['CANDIDATE']
+          if candidate == 'html-minifier':
+              replace('\noverrides:\n', "\noverrides:\n  'mjml-core>html-minifier': ^5.0.0\n")
+          elif candidate == 'puppeteer':
+              replace('\noverrides:\n', "\noverrides:\n  puppeteer: 25.14.0\n  puppeteer-core: 25.14.0\n")
+          elif candidate == 'zod':
+              replace('  zod: 3.25.76', '  zod: 4.6.6', 2)
+              replace('    zod: ^4.4.3', '    zod: ^4.6.6')
+          else:
+              raise ValueError(candidate)
+          p.write_text(s)
+          PY
+          pnpm install --lockfile-only --no-frozen-lockfile
+          git diff -- pnpm-workspace.yaml pnpm-lock.yaml > candidate.patch
+      - name: Frozen dependency installation
+        run: pnpm install --frozen-lockfile
+      - name: Preserve candidate patch
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: major-candidate-${{ matrix.dependency }}
+          path: candidate.patch
+          if-no-files-found: error
+      - name: Build
+        run: pnpm build
+      - name: CLI and editor typecheck
+        run: |
+          pnpm --filter n8n typecheck
+          pnpm --filter n8n-editor-ui typecheck
+      - name: Execution limit regressions
+        if: matrix.dependency == 'zod'
+        run: pnpm --filter @n8n/backend-module-execution-limits test:unit
+      - name: Native regressions
+        run: |
+          pnpm --filter n8n-editor-ui test src/app/utils/pairedItemUtils.test.ts src/features/ndv/parameters/utils/assignmentCollection.utils.test.ts --maxWorkers=1
+          pnpm --filter n8n-nodes-base test nodes/CompareDatasets/test nodes/Freshdesk/test nodes/DataTable/test --maxWorkers=1
+          pnpm --filter n8n test src/modules/source-control.ee/__tests__/source-control-get-status.test.ts src/modules/source-control.ee/__tests__/source-control-status.service.test.ts src/modules/source-control.ee/__tests__/source-control.controller.ee.test.ts --maxWorkers=1
+      - name: Confirm extract-zip is absent
+        if: matrix.dependency == 'puppeteer'
+        run: |
+          pnpm why --recursive extract-zip
+          if grep -Eq '^[[:space:]]+extract-zip@' pnpm-lock.yaml; then
+            echo "extract-zip remains in dependency graph"
+            exit 1
+          fi
+      - name: Production dependency audit
+        if: ${{ !cancelled() }}
+        run: pnpm audit --prod --audit-level high
+      - name: Full dependency audit
+        if: ${{ !cancelled() }}
+        run: pnpm audit --audit-level high
