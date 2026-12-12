@@ -1,0 +1,74 @@
+name: Combined security integration
+on:
+  push:
+    branches: [audit/security-integration-v2]
+permissions:
+  contents: read
+concurrency:
+  group: security-integration-v2
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'rezaul-h/n8n'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-nodejs
+        with:
+          build-command: ''
+          install-command: ''
+      - name: Resolve combined dependency graph
+        run: pnpm install --lockfile-only --no-frozen-lockfile
+      - name: Verify frozen installation
+        run: pnpm install --frozen-lockfile
+      - name: Build
+        run: pnpm build
+      - name: Native editor regression
+        run: pnpm --filter n8n-editor-ui test src/app/utils/pairedItemUtils.test.ts src/features/ndv/parameters/utils/assignmentCollection.utils.test.ts src/features/workflows/templates/__tests__ --maxWorkers=1
+      - name: Native nodes regression
+        run: pnpm --filter n8n-nodes-base test nodes/CompareDatasets/test nodes/Freshdesk/test nodes/DataTable/test --maxWorkers=1
+      - name: Native CLI regression
+        run: pnpm --filter n8n test src/modules/source-control.ee/__tests__/source-control-get-status.test.ts src/modules/source-control.ee/__tests__/source-control-status.service.test.ts src/modules/source-control.ee/__tests__/source-control.controller.ee.test.ts --maxWorkers=1
+      - name: Typechecks
+        run: |
+          pnpm --filter n8n-editor-ui typecheck
+          pnpm --filter n8n-nodes-base typecheck
+          pnpm --filter n8n typecheck
+      - name: Lint
+        run: |
+          pnpm --filter n8n-editor-ui lint
+          pnpm --filter n8n-nodes-base lint
+          pnpm --filter n8n lint
+      - name: Verify lockfile-only generated diff
+        run: |
+          git diff --check
+          test "$(git diff --name-only)" = pnpm-lock.yaml
+      - name: Preserve validated lockfile
+        uses: actions/upload-artifact@v4
+        with:
+          name: validated-lockfile
+          path: pnpm-lock.yaml
+          if-no-files-found: error
+  audit:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-nodejs
+        with:
+          build-command: ''
+          install-command: ''
+      - uses: actions/download-artifact@v4
+        with:
+          name: validated-lockfile
+      - name: Production dependency audit
+        run: pnpm audit --prod --audit-level high
+      - name: Full dependency audit
+        if: ${{ !cancelled() }}
+        run: pnpm audit --audit-level high
